@@ -1,55 +1,59 @@
-const CACHE_NAME = "back-to-battle-v1";
-
-const APP_SHELL = [
+// Gamache Apps service worker: lets the app install and run offline.
+// Change VERSION whenever you upload new files so everyone gets the update.
+const VERSION = 'back-to-battle-v10';
+const FILES = [
   "./",
-  "./backtobattle.html",
-  "./DiceRoller.html",
+  "./index.html",
   "./manifest.json",
-  "./icons/icon-192x192.png",
+  "./DiceRoller.html",
   "./icons/icon-512x512.png",
+  "./icons/maskable-icon-512x512.png",
   "./icons/maskable-icon-192x192.png",
-  "./icons/maskable-icon-512x512.png"
+  "./icons/icon-192x192.png"
 ];
 
-// Install: pre-cache the app shell
-self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL))
-  );
+self.addEventListener('install', event => {
   self.skipWaiting();
-});
-
-// Activate: clean up old caches
-self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(
-        keys
-          .filter((key) => key !== CACHE_NAME)
-          .map((key) => caches.delete(key))
-      )
+    caches.open(VERSION).then(cache =>
+      Promise.allSettled(FILES.map(f => cache.add(f)))
     )
   );
-  self.clients.claim();
 });
 
-// Fetch: cache-first, falling back to network, then updating the cache
-self.addEventListener("fetch", (event) => {
-  if (event.request.method !== "GET") return;
+self.addEventListener('activate', event => {
+  event.waitUntil(
+    caches.keys()
+      .then(keys => Promise.all(keys.filter(k => k !== VERSION).map(k => caches.delete(k))))
+      .then(() => self.clients.claim())
+  );
+});
 
+self.addEventListener('fetch', event => {
+  const req = event.request;
+  if (req.method !== 'GET') return;
+
+  // Pages: get the newest copy when online, use the saved copy when offline.
+  if (req.mode === 'navigate') {
+    event.respondWith(
+      fetch(req).then(res => {
+        if (res && res.ok) { const copy = res.clone(); caches.open(VERSION).then(c => c.put(req, copy)); }
+        return res;
+      }).catch(() =>
+        caches.match(req, { ignoreSearch: true }).then(hit => hit || caches.match('./index.html'))
+      )
+    );
+    return;
+  }
+
+  // Everything else: use the saved copy right away and refresh it in the background.
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      const fetchPromise = fetch(event.request)
-        .then((networkResponse) => {
-          if (networkResponse && networkResponse.ok) {
-            const clone = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
-          }
-          return networkResponse;
-        })
-        .catch(() => cached);
-
-      return cached || fetchPromise;
+    caches.match(req, { ignoreSearch: true }).then(hit => {
+      const net = fetch(req).then(res => {
+        if (res && (res.ok || res.type === 'opaque')) { const copy = res.clone(); caches.open(VERSION).then(c => c.put(req, copy)); }
+        return res;
+      }).catch(() => hit);
+      return hit || net;
     })
   );
 });
